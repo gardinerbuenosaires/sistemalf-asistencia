@@ -29,7 +29,7 @@ MODULOS = [
     "periodos", "distribucion", "mozos", "barmans", "peones", "uniformes",
     "actualizacion", "dispositivos", "accesos",
 ]
-ACCIONES = ["ver", "editar", "eliminar", "procesar", "corregir", "cerrar", "reabrir", "carga_inicial", "ver_todos", "confirmar", "jubilacion", "fichaje_manual", "propia", "fichaje_propio", "asignar", "correccion_propia", "excepcion", "aplicar"]
+ACCIONES = ["ver", "editar", "eliminar", "procesar", "corregir", "cerrar", "reabrir", "carga_inicial", "ver_todos", "confirmar", "jubilacion", "fichaje_manual", "propia", "fichaje_propio", "asignar", "correccion_propia", "excepcion", "aplicar", "corregir_cerrado"]
 # corregir       → asistencia:corregir (novedades en planilla)
 # fichaje_manual → asistencia:fichaje_manual (crear y borrar fichadas a mano,
 #                  individuales o por fuerza mayor). Separado de "editar" porque
@@ -53,6 +53,12 @@ ACCIONES = ["ver", "editar", "eliminar", "procesar", "corregir", "cerrar", "reab
 #                  desde las grillas de distribución). Separado de
 #                  asistencia:corregir y de editar las grillas, que cubren el
 #                  resto de las novedades y los horarios.
+# corregir_cerrado → periodos:corregir_cerrado (poner, cambiar o borrar
+#                  novedades de la planilla en un mes ya cerrado, sin
+#                  reabrirlo). Desde el cierre del día 1 solo la contadora
+#                  cambia el mes que liquida; cada cambio queda registrado en
+#                  novedades_historial. Fichadas y planificación siguen
+#                  bloqueadas para todos.
 
 # Acciones que cada módulo realmente usa. Es la fuente única: la matriz de roles
 # se dibuja con esto y set_permisos rechaza lo que no figure acá. Al agregar un
@@ -71,7 +77,7 @@ MODULO_ACCIONES = {
     "sync":          ["procesar"],
     "premios":       ["ver", "editar", "corregir", "cerrar", "reabrir"],
     "vacaciones":    ["ver", "editar", "carga_inicial", "asignar", "propia"],
-    "periodos":      ["ver", "cerrar", "reabrir"],
+    "periodos":      ["ver", "cerrar", "reabrir", "corregir_cerrado"],
     "distribucion":  ["ver", "editar", "confirmar"],
     "mozos":         ["ver", "editar", "confirmar"],
     "barmans":       ["ver", "editar", "confirmar"],

@@ -765,6 +765,30 @@ def _migrate(conn):
         )
     """)
 
+    # Cada cambio de novedad desde la planilla: quién, cuándo, qué había y qué
+    # quedó. La fila de novedades guarda solo el último que la tocó, y si se
+    # pisaba una novedad, creado_en quedaba con la fecha de la primera.
+    # antes/despues: "NF", "CP — texto", o NULL si no había. mes_cerrado=1: el
+    # cambio se hizo con el mes ya cerrado (periodos:corregir_cerrado), después
+    # de que la contadora tomó los datos.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS novedades_historial (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            creado_en   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            usuario     TEXT,
+            empleado_id INTEGER NOT NULL,
+            fecha       TEXT NOT NULL,
+            bloque      INTEGER NOT NULL DEFAULT 0,
+            antes       TEXT,
+            despues     TEXT,
+            mes_cerrado INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_novedades_historial
+            ON novedades_historial (empleado_id, fecha)
+    """)
+
     # Determinantes de premios (tolerar_nf, tolerar_e, tolerar_retardo, tolerar_ausente, anular_premio)
     cols_pe = {r[1] for r in conn.execute("PRAGMA table_info(premios_evaluacion)").fetchall()}
     for col in ("tolerar_nf", "tolerar_e", "tolerar_retardo", "tolerar_ausente",
@@ -794,6 +818,19 @@ def _migrate(conn):
             cerrado_en  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
             cerrado_por INTEGER REFERENCES usuarios(id),
             UNIQUE (anio, mes)
+        )
+    """)
+
+    # Meses reabiertos a mano. El cierre automático se pone al día solo si el
+    # día del cierre la máquina estaba apagada; un mes que alguien reabrió a
+    # propósito no lo vuelve a cerrar: lo cierra quien lo reabrió al terminar.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS periodos_reabiertos (
+            anio          INTEGER NOT NULL,
+            mes           INTEGER NOT NULL,
+            reabierto_en  TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            reabierto_por INTEGER REFERENCES usuarios(id),
+            PRIMARY KEY (anio, mes)
         )
     """)
 

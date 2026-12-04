@@ -67,6 +67,9 @@ for m, a in [("asistencia", "ver"), ("asistencia", "corregir"), ("mozos", "edita
     con.execute("INSERT INTO permisos (rol_id, modulo, accion) VALUES (?,?,?)", (rid, m, a))
 emp = con.execute("SELECT id FROM empleados WHERE activo=1 AND tipo != 'acceso' ORDER BY id LIMIT 1").fetchone()[0]
 dep = con.execute("SELECT id FROM departamentos ORDER BY id LIMIT 1").fetchone()[0]
+# Las fechas son de octubre de 2026: en una copia de producción ese mes ya está
+# cerrado, y el rechazo sería por el cierre y no por el permiso.
+con.execute("DELETE FROM periodos_cerrados WHERE anio=2026 AND mes=10")
 # Saldo de sobra, para que el único motivo de rechazo sea el permiso.
 con.execute("INSERT OR REPLACE INTO vacaciones_saldo_inicial (empleado_id, anio, dias_correspondian, dias_tomados) VALUES (?,2025,30,0)", (emp,))
 con.commit()

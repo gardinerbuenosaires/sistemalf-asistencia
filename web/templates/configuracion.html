@@ -1072,7 +1072,7 @@ const PARAMS_META = {
   dia_cierre_periodo: {
     label: "Día de cierre automático de período",
     tipo: "number", min: 1, max: 28,
-    descripcion: "Día del mes en que el sistema cierra automáticamente el período del mes anterior (entre 1 y 28)."
+    descripcion: "Día del mes en que el sistema cierra automáticamente el período del mes anterior (entre 1 y 28), a las 6 de la mañana. Cerrado, solo quien tenga el permiso \"Corregir novedades con el mes cerrado\" puede cambiar sus novedades."
   },
   dia_cierre_premios: {
     label: "Día de cierre automático de premios",
@@ -1364,7 +1364,8 @@ const ACCION_LABELS = {
   ver_todos:"Ver todos", confirmar:"Confirmar", jubilacion:"Jubilación",
   fichaje_manual:"Fichaje manual", propia:"Propia", fichaje_propio:"Fichaje propio",
   asignar:"Asignar", correccion_propia:"Corrección propia",
-  excepcion:"Excepciones", aplicar:"Aplicar en los equipos"
+  excepcion:"Excepciones", aplicar:"Aplicar en los equipos",
+  corregir_cerrado:"Corregir novedades con el mes cerrado"
 };
 
 // Algunas acciones necesitan decir sobre QUE actuan: "Editar" no aclara si se
@@ -1392,6 +1393,9 @@ const ACCION_AYUDA = {
     ver:      "Ver los lectores, quien esta cargado en ellos y probar la conexion.",
     editar:   "Cambiar IP, puerto y para que se usa cada lector.",
     eliminar: "Borrar un lector. Solo si ningun perfil ni excepcion lo usa.",
+  },
+  periodos: {
+    corregir_cerrado: "Poner, cambiar o borrar novedades de la planilla de un mes ya cerrado, sin reabrirlo. Queda registrado quien, cuando y que habia antes. Fichadas y planificacion siguen bloqueadas.",
   },
 
 };

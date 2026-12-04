@@ -111,6 +111,7 @@ table.planilla tbody td.col-ctrl  { font-size: .68rem; font-weight: bold; paddin
 .informe-tipo   { padding: 1px 5px; border-radius: 3px; font-size: .7rem; font-weight: 700; white-space: nowrap; }
 .informe-desc   { color: #444; font-style: italic; flex: 1; }
 .informe-autor  { font-style: normal; color: #999; font-size: .7rem; white-space: nowrap; min-width: 140px; }
+.informe-cuando { color: #bbb; margin-left: 4px; }
 .informe-co-texto { color: #1a6c9c; font-style: italic; font-size: .78rem; flex: 1; }
 
 /* Menú contextual empleado */
@@ -369,6 +370,10 @@ tr[draggable="true"]:active { cursor: grabbing; }
 .modal-fichadas { font-size: .78rem; color: #2c3e50; line-height: 1.5; margin-top: 6px; }
 .modal-fichadas:empty { display: none; }
 .modal-fichadas .tip-manual { color: #9a6200; font-size: .72rem; }
+.modal-fichadas .tip-hist { margin-top: 6px; padding-top: 4px; border-top: 1px dashed #ccd; font-size: .72rem; color: #555; }
+.modal-fichadas .tip-hist-titulo { font-weight: bold; color: #2c3e50; }
+.modal-fichadas .tip-hist-cerrado { color: #b03a2e; font-weight: bold; }
+.modal-fichadas .tip-hist-viejo, .modal-fichadas .tip-hist-viejo .tip-hist-titulo { color: #999; }
 .modal-fichadas .tip-vacio  { color: #8a96a3; font-style: italic; }
 .modal-fichadas .tip-aviso  { color: #9a6200; margin-top: 3px; }
 .modal-fichadas .tip-aviso.sincal { color: #c0392b; }
@@ -888,6 +893,9 @@ const _h = new Date().getHours(), _m = new Date().getMinutes();
 let tabActiva = (_h < 7 || _h > 17 || (_h === 17 && _m >= 30)) ? 'TN' : 'TM';
 let modalCtx = null;
 let periodoCerrado = false;
+// Con el mes cerrado, quien tiene periodos:corregir_cerrado (la contadora)
+// puede cargar novedades. Fichadas y planificación siguen bloqueadas.
+function corrigeCerrado() { return periodoCerrado && canDo('periodos', 'corregir_cerrado'); }
 
 // Orden: { TM: [{empleado_id, etiqueta}|null], TN: [...], CO: [...] }
 // null en el array = orden API vacío (usar orden por defecto de la API)
@@ -977,7 +985,8 @@ function actualizarBannerCerrado(y, m) {
   const nombreMes = MESES_ES[m - 1];
   if (periodoCerrado) {
     banner.style.display = 'block';
-    banner.textContent = `⚠️ Período ${nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1)} ${y} — CERRADO — Solo lectura`;
+    banner.textContent = `⚠️ Período ${nombreMes.charAt(0).toUpperCase() + nombreMes.slice(1)} ${y} — CERRADO — `
+      + (corrigeCerrado() ? 'Podés corregir novedades: cada cambio queda registrado' : 'Solo lectura');
     if (btn) {
       btn.style.display = canDo('periodos','reabrir') ? '' : 'none';
       btn.textContent = 'Reabrir período';
@@ -1539,6 +1548,8 @@ function renderGrupo(grupo, dias, empleados) {
       if (n.tipo === cur.tipo && n.bloque === cur.bloque &&
           n.creado_por === cur.creado_por && n.descripcion === cur.descripcion && diffDias === 1) {
         cur.fecha_hasta = n.fecha;
+        // De un rango se muestra la última carga: es la que importa si una se rehízo.
+        if ((n.creado_en || '') > (cur.creado_en || '')) cur.creado_en = n.creado_en;
       } else {
         grupos.push(cur);
         cur = {...n, fecha_hasta: n.fecha};
@@ -1580,7 +1591,12 @@ function renderGrupo(grupo, dias, empleados) {
         const rango = c.fecha_hasta !== c.fecha
           ? `${_fmtD(c.fecha)} → ${_fmtD(c.fecha_hasta)}${blq}`
           : `${_fmtD(c.fecha)}${blq}`;
-        const autor = c.creado_por ? `<span class="informe-autor">${escHtml(c.creado_por)}</span>` : '<span class="informe-autor" style="color:#ddd">—</span>';
+        // Cuándo se cargó: si después se pisó por otra, en las cargadas antes del
+        // historial puede ser la fecha de la primera carga (ver la ventana de la celda).
+        const cuando = c.creado_en
+          ? ` <span class="informe-cuando">${c.creado_en.substring(8,10)}/${c.creado_en.substring(5,7)} ${c.creado_en.substring(11,16)}</span>`
+          : '';
+        const autor = c.creado_por ? `<span class="informe-autor">${escHtml(c.creado_por)}${cuando}</span>` : '<span class="informe-autor" style="color:#ddd">—</span>';
         let desc  = c.descripcion ? escHtml(c.descripcion) : '';
         if (c.tipo === 'CP' && c.reemplazante_nombre) {
           desc += ` <span style="color:#2d6a2d;font-weight:bold">· cubierto por ${escHtml(c.reemplazante_nombre)}</span>`;
@@ -2024,7 +2040,7 @@ function canDo(m, a) { return _perms.has(`${m}:${a}`); }
 function abrirModal(eid, fecha, bloqueInicial, esCortado) {
   if (modoOrden) return;
   if (!canDo('asistencia','corregir')) return;
-  if (periodoCerrado) { toast('El período está cerrado — solo lectura'); return; }
+  if (periodoCerrado && !corrigeCerrado()) { toast('El período está cerrado — solo lectura'); return; }
   const emp = encontrarEmp(eid);
   if (!emp) return;
 
@@ -2044,7 +2060,7 @@ function abrirModal(eid, fecha, bloqueInicial, esCortado) {
   if (sinCorrPropia) avisos.push(LegajoPropio.MSG.correccion);
   document.getElementById('modal-aviso-propio').innerHTML =
     avisos.length ? LegajoPropio.avisoHtml(avisos.join(' ')) : '';
-  document.getElementById('mtab-fm').style.display = sinFichPropia ? 'none' : '';
+  document.getElementById('mtab-fm').style.display = (sinFichPropia || periodoCerrado) ? 'none' : '';
   // Sin corrección propia solo queda la observación, que no cambia la asistencia.
   document.getElementById('mtab-nov').style.display = sinCorrPropia ? 'none' : '';
 
@@ -2062,8 +2078,8 @@ function abrirModal(eid, fecha, bloqueInicial, esCortado) {
     ? (bloqueInicial === 2 ? celda?.b2?.ft_pendiente : celda?.b1?.ft_pendiente)
     : celda?.ft_pendiente;
   const puedePlanif = canDo('planificacion','editar') && !sinPlanifPropia;
-  const esFT      = !bloqueado && letraActual === 'FT' && puedePlanif;
-  const canHorario = !bloqueado && puedePlanif && letraActual !== 'F';
+  const esFT      = !bloqueado && !periodoCerrado && letraActual === 'FT' && puedePlanif;
+  const canHorario = !bloqueado && !periodoCerrado && puedePlanif && letraActual !== 'F';
   const canFranco = !bloqueado && !periodoCerrado && puedePlanif
     && letraActual !== 'F' && letraActual !== 'FT' && letraActual !== 'FD';
   // Quitar franco: en un día planificado como franco (aunque haya venido a trabajar → FT).
@@ -2093,12 +2109,12 @@ function abrirModal(eid, fecha, bloqueInicial, esCortado) {
     document.getElementById('mpanel-bloqueado-franco').style.display = puedeExcepcionFranco ? '' : 'none';
     document.getElementById('btn-bloqueado-franco').style.display    = puedeExcepcionFranco ? '' : 'none';
     // Cortado + bloque específico: permitir aplicar aliviada como excepción
-    const puedeExcepcionAliviada = esCortado && bloqueInicial > 0 && !periodoCerrado
+    const puedeExcepcionAliviada = esCortado && bloqueInicial > 0 && (!periodoCerrado || corrigeCerrado())
       && canDo('asistencia','corregir') && !sinCorrPropia && letraActual === 'I';
     document.getElementById('mpanel-bloqueado-aliviada').style.display = puedeExcepcionAliviada ? '' : 'none';
     document.getElementById('btn-bloqueado-aliviada').style.display    = puedeExcepcionAliviada ? '' : 'none';
     // Cortado + bloque específico: permitir asignar vacaciones como excepción
-    const puedeExcepcionVac = esCortado && bloqueInicial > 0 && !periodoCerrado
+    const puedeExcepcionVac = esCortado && bloqueInicial > 0 && (!periodoCerrado || corrigeCerrado())
       && canDo('vacaciones','asignar') && !sinCorrPropia && letraActual === 'I';
     document.getElementById('mpanel-bloqueado-vac').style.display = puedeExcepcionVac ? '' : 'none';
     document.getElementById('btn-bloqueado-vac').style.display    = puedeExcepcionVac ? '' : 'none';
@@ -2775,6 +2791,38 @@ async function _mostrarInfoModal() {
     html += _notasCeldaHtml(target, cel, eid, fecha);
   }
   box.innerHTML = html;
+  const hist = await _historialNovedades(eid, fecha);
+  if (modalCtx !== ctx || !hist) return;
+  box.insertAdjacentHTML('beforeend', hist);
+}
+
+// Quién cambió las novedades de la celda y cuándo. Solo hay desde que existe el
+// registro: lo anterior no tiene historia.
+// Las novedades cargadas antes del historial muestran lo único que guardaban:
+// el último que las tocó y una fecha, que si se pisaron es la de la primera carga.
+async function _historialNovedades(eid, fecha) {
+  let d;
+  try {
+    const r = await fetch(`/api/asistencia/novedades/historial?empleado_id=${eid}&fecha=${fecha}`);
+    d = r.ok ? await r.json() : null;
+  } catch { return ''; }
+  if (!d) return '';
+  const cuando = t => t ? `${t.substring(8,10)}/${t.substring(5,7)} ${t.substring(11,16)}` : '?';
+  const bloque = h => h.bloque ? ` (bloque ${h.bloque})` : '';
+  let html = '';
+  if (d.cambios.length) {
+    html += `<div class="tip-hist"><div class="tip-hist-titulo">Cambios en las novedades</div>`
+      + d.cambios.map(h => `<div>${cuando(h.creado_en)} · ${escHtml(h.usuario || '?')}: `
+        + `${escHtml(h.antes || 'nada')} → ${escHtml(h.despues || 'borrada')}${bloque(h)}`
+        + (h.mes_cerrado ? ' <span class="tip-hist-cerrado">con el mes cerrado</span>' : '')
+        + `</div>`).join('') + `</div>`;
+  }
+  if (d.anteriores.length) {
+    html += `<div class="tip-hist tip-hist-viejo"><div class="tip-hist-titulo">Antes del historial</div>`
+      + d.anteriores.map(h => `<div>${cuando(h.creado_en)} · ${escHtml(h.usuario || '?')}: `
+        + `${escHtml(h.tipo)}${bloque(h)}</div>`).join('') + `</div>`;
+  }
+  return html;
 }
 
 function _tipShow(e) {
@@ -2843,7 +2891,7 @@ document.addEventListener('click', function(e) {
   if (!e.ctrlKey) return;
   const cel = e.target.closest('.celda-simple[data-eid], .celda-bloque[onclick]');
   if (!cel) return;
-  if (modoOrden || !canDo('asistencia','corregir') || periodoCerrado) return;
+  if (modoOrden || !canDo('asistencia','corregir') || (periodoCerrado && !corrigeCerrado())) return;
   e.preventDefault();
   e.stopPropagation();
   e.stopImmediatePropagation();
@@ -2895,7 +2943,7 @@ function limpiarSel() {
 function abrirModalMulti() {
   if (multiSel.size === 0) return;
   if (!canDo('asistencia','corregir')) return;
-  if (periodoCerrado) { toast('El período está cerrado — solo lectura'); return; }
+  if (periodoCerrado && !corrigeCerrado()) { toast('El período está cerrado — solo lectura'); return; }
 
   const items = [...multiSel.values()];
   const todosCortado = items.every(x => x.esCortado);

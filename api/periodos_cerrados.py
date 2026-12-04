@@ -41,6 +41,64 @@ def check_rango_abierto(conn, fecha_desde: str, fecha_hasta: str):
         cur = date(cur.year + (cur.month // 12), (cur.month % 12) + 1, 1)
 
 
+def puede_corregir_cerrado(user: dict) -> bool:
+    from auth.core import tiene_permiso
+    return tiene_permiso(user.get("rol_id") or 0, "periodos", "corregir_cerrado")
+
+
+def check_novedades_editables(conn, fecha_desde: str, fecha_hasta: str, user: dict) -> bool:
+    """Las novedades de la planilla, con el mes cerrado, las cambia solo quien
+    tiene periodos:corregir_cerrado (la contadora). Lanza 409 para el resto,
+    igual que check_rango_abierto. Devuelve True si el rango toca un mes
+    cerrado (registrar_cambios lo marca)."""
+    try:
+        check_rango_abierto(conn, fecha_desde, fecha_hasta)
+        return False
+    except HTTPException:
+        if puede_corregir_cerrado(user):
+            return True
+        raise
+
+
+def _novedad_txt(row) -> str | None:
+    if not row:
+        return None
+    return f"{row['tipo']} — {row['descripcion']}" if row["descripcion"] else row["tipo"]
+
+
+def novedades_de(conn, empleado_id: int, fecha_desde: str, fecha_hasta: str, bloque: int | None = None) -> dict:
+    """{(fecha, bloque): texto} de lo que hay, para registrar el antes."""
+    sql = ("SELECT fecha, bloque, tipo, descripcion FROM novedades "
+           "WHERE empleado_id=? AND fecha>=? AND fecha<=?")
+    params = [empleado_id, fecha_desde, fecha_hasta]
+    if bloque is not None:
+        sql += " AND bloque=?"
+        params.append(bloque)
+    return {(r["fecha"], r["bloque"]): _novedad_txt(r) for r in conn.execute(sql, params)}
+
+
+def registrar_cambios(conn, user: dict, empleado_id: int, antes: dict, despues: dict):
+    """Anota en novedades_historial cada celda que cambió. Si el mes está
+    cerrado lo marca, y descarta el FD − FT guardado de ese mes: el saldo de
+    francos de los meses siguientes se recalcula con lo nuevo."""
+    usuario = user.get("email") or str(user.get("sub") or "")
+    cerrados = set()
+    for clave in sorted(set(antes) | set(despues)):
+        fecha, bloque = clave
+        a, d = antes.get(clave), despues.get(clave)
+        if a == d:
+            continue
+        d_ = date.fromisoformat(fecha)
+        cerrado = es_periodo_cerrado(conn, d_.year, d_.month)
+        conn.execute(
+            "INSERT INTO novedades_historial (usuario, empleado_id, fecha, bloque, antes, despues, mes_cerrado) "
+            "VALUES (?,?,?,?,?,?,?)", (usuario, empleado_id, fecha, bloque, a, d, int(cerrado)))
+        if cerrado:
+            cerrados.add((d_.year, d_.month))
+    for anio, mes in cerrados:
+        _olvidar_movimiento_francos(conn, anio, mes)
+
+
 def _olvidar_movimiento_francos(conn, anio: int, mes: int):
     """Descarta el FD − FT guardado del mes: abierto puede cambiar, y al cerrarse
     se vuelve a calcular con lo que haya quedado (ver _movimiento_francos)."""
@@ -98,6 +156,7 @@ def cerrar_periodo(data: PeriodoIn, user=Depends(require_permiso("periodos", "ce
             "INSERT INTO periodos_cerrados (anio, mes, cerrado_por) VALUES (?,?,?)",
             (data.anio, data.mes, int(user["sub"]))
         )
+        conn.execute("DELETE FROM periodos_reabiertos WHERE anio=? AND mes=?", (data.anio, data.mes))
         _olvidar_movimiento_francos(conn, data.anio, data.mes)
     return {"ok": True}
 
@@ -115,6 +174,11 @@ def reabrir_periodo(anio: int, mes: int, data: ReabrirIn,
             raise HTTPException(404, "El período no está cerrado")
         conn.execute(
             "DELETE FROM periodos_cerrados WHERE anio=? AND mes=?", (anio, mes)
+        )
+        # Para que el cierre automático no lo vuelva a cerrar mientras se corrige.
+        conn.execute(
+            "INSERT OR REPLACE INTO periodos_reabiertos (anio, mes, reabierto_por) VALUES (?,?,?)",
+            (anio, mes, int(user["sub"]))
         )
         _olvidar_movimiento_francos(conn, anio, mes)
     return {"ok": True}

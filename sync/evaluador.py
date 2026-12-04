@@ -232,15 +232,20 @@ def recalcular_resultado(empleado_id: int, fecha_str: str):
 def evaluar_fecha(fecha_str: str, respetar_correcciones: bool = True,
                   solo_empleado_id: int | None = None,
                   solo_horario_id: int | None = None,
-                  horario_ids: list | None = None) -> dict:
-    """Procesa todos los empleados con planificación en fecha_str."""
+                  horario_ids: list | None = None,
+                  aun_cerrado: bool = False) -> dict:
+    """Procesa todos los empleados con planificación en fecha_str.
+
+    aun_cerrado: evaluar aunque el mes esté cerrado. Solo para la corrección de
+    una novedad por quien tiene periodos:corregir_cerrado, y siempre con
+    solo_empleado_id: el resto del día cerrado no se toca."""
     fecha     = date.fromisoformat(fecha_str)
     fecha_ant = str(fecha - timedelta(days=1))
     fecha_sig = str(fecha + timedelta(days=1))
     resumen   = {"evaluados": 0, "ok": 0, "tarde": 0, "ausente": 0, "franco": 0, "otros": 0, "saltados": 0}
 
     with db_session() as conn:
-        if conn.execute(
+        if not (aun_cerrado and solo_empleado_id is not None) and conn.execute(
             "SELECT 1 FROM periodos_cerrados WHERE anio=? AND mes=?", (fecha.year, fecha.month)
         ).fetchone():
             logger.info("Fecha %s en período cerrado — evaluación omitida", fecha_str)

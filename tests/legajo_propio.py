@@ -47,6 +47,10 @@ for m, a in [("planificacion", "ver"), ("planificacion", "editar"), ("calendario
 uid = con.execute(
     "INSERT INTO usuarios (nombre, email, password_hash, rol_id, activo, empleado_id) "
     "VALUES ('Prueba Encargado','prueba.encargado@prueba','x',?,1,?)", (rid, yo)).lastrowid
+# Las fechas son de octubre de 2026 (y el saldo de francos de octubre se edita
+# con noviembre abierto): en una copia de producción esos meses ya están
+# cerrados, y el rechazo sería por el cierre y no por el permiso.
+con.execute("DELETE FROM periodos_cerrados WHERE anio=2026 AND mes IN (10, 11)")
 con.commit()
 invalidar_cache()
 
@@ -97,7 +101,7 @@ chequear("no se pone un CP", novedad(yo, "CP", desc="x").status_code == 403)
 chequear("sí deja una observación", novedad(yo, "CO", "2026-10-22", "nota").status_code == 201)
 chequear("no edita su saldo de francos", saldo(yo).status_code == 403)
 # Una novedad que le cargó otro: no la puede borrar.
-con.execute("INSERT INTO novedades (empleado_id, fecha, bloque, tipo, creado_por) VALUES (?, '2026-10-23', 0, 'E', 'otro')", (yo,))
+con.execute("INSERT OR REPLACE INTO novedades (empleado_id, fecha, bloque, tipo, creado_por) VALUES (?, '2026-10-23', 0, 'E', 'otro')", (yo,))
 con.commit()
 nid = con.execute("SELECT id FROM novedades WHERE empleado_id=? AND fecha='2026-10-23'", (yo,)).fetchone()[0]
 chequear("no borra una novedad suya", cli.delete(f"/api/asistencia/novedades/{nid}").status_code == 403)

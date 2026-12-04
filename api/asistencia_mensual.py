@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from typing import Optional
@@ -7,6 +9,7 @@ from db.database import db_session, get_config
 from auth.core import require_permiso, check_asignar_vacaciones, check_no_es_correccion_propia
 
 router = APIRouter(prefix="/api/asistencia", tags=["asistencia_mensual"])
+logger = logging.getLogger(__name__)
 
 # ── Mapeo estado evaluador → letra planilla ────────────────────────────────────
 _EST_SIMPLE = {
@@ -600,7 +603,7 @@ def _asistencia_datos(mes: str, arrastre: bool = True) -> dict:
         ).fetchall()
 
         novedades = conn.execute(
-            f"SELECT id, empleado_id, fecha, bloque, tipo, descripcion, creado_por, reemplazante_id "
+            f"SELECT id, empleado_id, fecha, bloque, tipo, descripcion, creado_por, creado_en, reemplazante_id "
             f"FROM novedades WHERE empleado_id IN ({ph}) AND fecha>=? AND fecha<=?",
             (*eids, f0, f1)
         ).fetchall()
@@ -673,6 +676,7 @@ def _asistencia_datos(mes: str, arrastre: bool = True) -> dict:
             "fecha": n["fecha"], "bloque": n["bloque"],
             "tipo": n["tipo"], "descripcion": n["descripcion"],
             "creado_por": n["creado_por"],
+            "creado_en": n["creado_en"],
             "reemplazante_id": n["reemplazante_id"],
             "reemplazante_nombre": reemp_nombres.get(n["reemplazante_id"]) if n["reemplazante_id"] else None,
         })
@@ -1122,6 +1126,17 @@ class NovedadIn(BaseModel):
     sin_reemplazante: bool = False           # CP clásico: marcar presente sin reemplazante
 
 
+def _reevaluar_cerrado(fecha: str, empleado_ids, respetar_correcciones: bool = True):
+    """Reevalúa, en un mes cerrado, solo a estos empleados en esta fecha."""
+    from sync.evaluador import evaluar_fecha
+    for eid in sorted(e for e in empleado_ids if e is not None):
+        try:
+            evaluar_fecha(fecha, respetar_correcciones=respetar_correcciones,
+                          solo_empleado_id=eid, aun_cerrado=True)
+        except Exception:
+            logger.exception("No se pudo reevaluar %s del %s (mes cerrado)", eid, fecha)
+
+
 @router.post("/novedades", status_code=201)
 def upsert_novedad(data: NovedadIn, user=Depends(require_permiso("asistencia", "corregir"))):
     if data.tipo not in LETRAS_VALIDAS:
@@ -1171,9 +1186,14 @@ def upsert_novedad(data: NovedadIn, user=Depends(require_permiso("asistencia", "
     if reemplazante is not None and reemplazante == data.empleado_id:
         raise HTTPException(400, "El reemplazante no puede ser el mismo empleado")
     creado_por = user.get("email") or user.get("sub")
-    from api.periodos_cerrados import check_periodo_abierto
+    from api.periodos_cerrados import check_novedades_editables, novedades_de, registrar_cambios
     with db_session() as conn:
-        check_periodo_abierto(conn, data.fecha)
+        cerrado = check_novedades_editables(conn, data.fecha, data.fecha, user)
+        antes = novedades_de(conn, data.empleado_id, data.fecha, data.fecha, data.bloque)
+        previa_reemplazante = (conn.execute(
+            "SELECT reemplazante_id FROM novedades WHERE empleado_id=? AND fecha=? AND bloque=?",
+            (data.empleado_id, data.fecha, data.bloque)).fetchone() or {"reemplazante_id": None}
+        )["reemplazante_id"] if cerrado else None
         if reemplazante is not None and not conn.execute(
             "SELECT 1 FROM empleados WHERE id=? AND activo=1", (reemplazante,)
         ).fetchone():
@@ -1183,22 +1203,58 @@ def upsert_novedad(data: NovedadIn, user=Depends(require_permiso("asistencia", "
                VALUES (?,?,?,?,?,?,?)
                ON CONFLICT(empleado_id, fecha, bloque)
                DO UPDATE SET tipo=excluded.tipo, descripcion=excluded.descripcion,
-                             creado_por=excluded.creado_por, reemplazante_id=excluded.reemplazante_id""",
+                             creado_por=excluded.creado_por, reemplazante_id=excluded.reemplazante_id,
+                             creado_en=datetime('now','localtime')""",
             (data.empleado_id, data.fecha, data.bloque, data.tipo, data.descripcion, creado_por, reemplazante),
         )
         row = conn.execute(
             "SELECT * FROM novedades WHERE empleado_id=? AND fecha=? AND bloque=?",
             (data.empleado_id, data.fecha, data.bloque),
         ).fetchone()
+        registrar_cambios(conn, user, data.empleado_id, antes,
+                          novedades_de(conn, data.empleado_id, data.fecha, data.fecha, data.bloque))
     # Un CP afecta la evaluación del día: con reemplazante verifica cobertura (A y B),
     # sin reemplazante deja al empleado presente (clásico). En ambos casos reevaluar la fecha.
-    if data.tipo == "CP":
+    # Con el mes cerrado la pantalla no puede reprocesar (el mes no se evalúa):
+    # se reevalúa acá, cualquiera sea la novedad, y solo a los involucrados. El
+    # resto del día ya se liquidó y no tiene por qué moverse.
+    if cerrado:
+        _reevaluar_cerrado(data.fecha, {data.empleado_id, reemplazante, previa_reemplazante})
+    elif data.tipo == "CP":
         try:
             from sync.evaluador import evaluar_fecha
             evaluar_fecha(data.fecha, respetar_correcciones=True)
         except Exception:
             pass
     return dict(row)
+
+
+@router.get("/novedades/historial")
+def historial_novedades(empleado_id: int, fecha: str,
+                        _user=Depends(require_permiso("asistencia", "ver"))):
+    """Quién cambió las novedades de esa celda, cuándo, y qué había antes.
+
+    anteriores: las novedades de la celda cargadas antes de que existiera el
+    historial, con lo único que guardaban: el último que las tocó y una fecha
+    (la de la primera carga, si después se pisaron)."""
+    nombre = """COALESCE((SELECT u.nombre FROM usuarios u
+                           WHERE lower(u.email) = lower({c}) LIMIT 1), {c})"""
+    with db_session() as conn:
+        cambios = conn.execute(
+            f"""SELECT h.creado_en, h.bloque, h.antes, h.despues, h.mes_cerrado,
+                       {nombre.format(c="h.usuario")} AS usuario
+                  FROM novedades_historial h
+                 WHERE h.empleado_id=? AND h.fecha=?
+              ORDER BY h.id""", (empleado_id, fecha)).fetchall()
+        anteriores = conn.execute(
+            f"""SELECT n.creado_en, n.bloque, n.tipo, {nombre.format(c="n.creado_por")} AS usuario
+                  FROM novedades n
+                 WHERE n.empleado_id=? AND n.fecha=?
+                   AND NOT EXISTS (SELECT 1 FROM novedades_historial h
+                                    WHERE h.empleado_id=n.empleado_id AND h.fecha=n.fecha
+                                      AND h.bloque=n.bloque)
+              ORDER BY n.bloque""", (empleado_id, fecha)).fetchall()
+    return {"cambios": [dict(r) for r in cambios], "anteriores": [dict(r) for r in anteriores]}
 
 
 class NovedadRangoIn(BaseModel):
@@ -1213,9 +1269,9 @@ class NovedadRangoIn(BaseModel):
 def eliminar_novedades_rango(data: NovedadRangoIn, _user=Depends(require_permiso("asistencia", "corregir"))):
     if data.fecha_hasta < data.fecha_desde:
         raise HTTPException(400, "fecha_hasta debe ser >= fecha_desde")
-    from api.periodos_cerrados import check_rango_abierto
+    from api.periodos_cerrados import check_novedades_editables, novedades_de, registrar_cambios
     with db_session() as conn:
-        check_rango_abierto(conn, data.fecha_desde, data.fecha_hasta)
+        cerrado = check_novedades_editables(conn, data.fecha_desde, data.fecha_hasta, _user)
         tipos_afectados = {
             r["tipo"] for r in conn.execute(
                 "SELECT DISTINCT tipo FROM novedades WHERE empleado_id=? AND fecha>=? AND fecha<=? AND bloque=?",
@@ -1226,11 +1282,16 @@ def eliminar_novedades_rango(data: NovedadRangoIn, _user=Depends(require_permiso
             check_no_es_correccion_propia(conn, _user, [data.empleado_id])
         if "V" in tipos_afectados:
             check_asignar_vacaciones(_user)
+        antes = novedades_de(conn, data.empleado_id, data.fecha_desde, data.fecha_hasta, data.bloque)
         conn.execute(
             """DELETE FROM novedades
                WHERE empleado_id=? AND fecha>=? AND fecha<=? AND bloque=?""",
             (data.empleado_id, data.fecha_desde, data.fecha_hasta, data.bloque),
         )
+        registrar_cambios(conn, _user, data.empleado_id, antes, {})
+    if cerrado:
+        for fecha in sorted({f for f, _b in antes}):
+            _reevaluar_cerrado(fecha, {data.empleado_id}, respetar_correcciones=False)
     if tipos_afectados & {"CP", "NF"}:
         try:
             from sync.evaluador import evaluar_rango
@@ -1242,19 +1303,23 @@ def eliminar_novedades_rango(data: NovedadRangoIn, _user=Depends(require_permiso
 
 @router.delete("/novedades/{nov_id}")
 def eliminar_novedad(nov_id: int, _user=Depends(require_permiso("asistencia", "corregir"))):
-    from api.periodos_cerrados import check_periodo_abierto
+    from api.periodos_cerrados import check_novedades_editables, novedades_de, registrar_cambios
     with db_session() as conn:
-        row = conn.execute("SELECT id, fecha, tipo, empleado_id FROM novedades WHERE id=?", (nov_id,)).fetchone()
+        row = conn.execute("SELECT id, fecha, bloque, tipo, empleado_id FROM novedades WHERE id=?", (nov_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Novedad no encontrada")
         if row["tipo"] != "CO":
             check_no_es_correccion_propia(conn, _user, [row["empleado_id"]])
         if row["tipo"] == "V":
             check_asignar_vacaciones(_user)
-        check_periodo_abierto(conn, row["fecha"])
+        cerrado = check_novedades_editables(conn, row["fecha"], row["fecha"], _user)
+        antes = novedades_de(conn, row["empleado_id"], row["fecha"], row["fecha"], row["bloque"])
         conn.execute("DELETE FROM novedades WHERE id=?", (nov_id,))
+        registrar_cambios(conn, _user, row["empleado_id"], antes, {})
         tipo, fecha, empleado_id = row["tipo"], row["fecha"], row["empleado_id"]
-    if tipo in ("CP", "NF"):
+    if cerrado:
+        _reevaluar_cerrado(fecha, {empleado_id}, respetar_correcciones=False)
+    elif tipo in ("CP", "NF"):
         try:
             from sync.evaluador import evaluar_fecha
             evaluar_fecha(fecha, respetar_correcciones=False, solo_empleado_id=empleado_id)

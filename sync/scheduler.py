@@ -411,12 +411,21 @@ def _get_dia_cierre_auto() -> int:
 
 def _cerrar_periodo_auto():
     """
-    Cierra automáticamente el período del mes anterior el día configurado de cada mes a la madrugada.
+    Cierra automáticamente el período del mes anterior desde el día configurado de cada mes, a las 6.
+
+    No antes: hay turnos que terminan a las 2, se evalúan media hora después, y
+    los lectores se leen a las 3. Un mes cerrado ya no se evalúa, así que
+    cerrar a la 1 del día 1 dejaba la última noche del mes sin resultado.
+
+    Se pone al día: si a esa hora la máquina estaba apagada, cierra en cuanto
+    vuelve, en cualquier momento del resto del mes. Antes se le pasaba la
+    ventana y el mes quedaba abierto sin que nadie se enterara. Un mes que
+    alguien reabrió a mano (periodos_reabiertos) no lo toca.
     """
     global _mes_ultimo_cierre_auto
     ahora = datetime.now()
 
-    if ahora.day != _get_dia_cierre_auto() or ahora.hour not in (1, 2):
+    if (ahora.day, ahora.hour) < (_get_dia_cierre_auto(), 6):
         return
 
     mes_actual = ahora.strftime("%Y-%m")
@@ -434,6 +443,11 @@ def _cerrar_periodo_auto():
         with db_session() as conn:
             if es_periodo_cerrado(conn, anio, mes):
                 logger.info("Cierre automático: período %d-%02d ya estaba cerrado", anio, mes)
+                _mes_ultimo_cierre_auto = mes_actual
+                return
+            if conn.execute("SELECT 1 FROM periodos_reabiertos WHERE anio=? AND mes=?",
+                            (anio, mes)).fetchone():
+                logger.info("Cierre automático: período %d-%02d reabierto a mano, no se cierra", anio, mes)
                 _mes_ultimo_cierre_auto = mes_actual
                 return
             conn.execute(

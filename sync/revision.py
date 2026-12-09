@@ -7,10 +7,16 @@ baja por mes es perfectamente posible que pasen seis meses sin que nadie entre
 a mirar, y lo que se acumula ahí no es desprolijidad: es gente que sigue
 abriendo puertas después de irse.
 
-**Solo lee.** No aplica nada, nunca, y es una decisión tomada y no una etapa.
-Un proceso que corrige solo a las tres de la mañana es el que deja a alguien
-afuera un domingo a las siete sin que nadie sepa por qué. Lee, cuenta y deja
-dicho lo que encontró; decidir sigue siendo de una persona, a la luz del día.
+**No le escribe a ningún equipo.** Un proceso que corrige solo a las tres de
+la mañana es el que deja a alguien afuera un domingo a las siete sin que nadie
+sepa por qué. Lee, cuenta y deja dicho lo que encontró; lo que toca un lector
+sigue siendo de una persona, a la luz del día.
+
+**La única excepción es de base: cerrar bajas que ya están afuera de todo**
+(2026-12). No saca a nadie de ninguna puerta: olvida huellas y suelta números de
+gente que ya no está cargada en ningún lado. A mano se juntaban de a decenas.
+Espera 48 horas desde que la encuentra lista, para que una baja cargada por
+error se pueda corregir; ver sync.cierre_baja.cierre_automatico.
 
 **Cuenta, no lista.** Cada hallazgo es un número y un lugar donde mirarlo, no
 la enumeración de cada caso. Una puerta con ochenta personas cargadas de más
@@ -30,7 +36,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-ROJO, AMBAR = "rojo", "ambar"
+ROJO, AMBAR, INFO = "rojo", "ambar", "info"
 
 
 def _hallazgo(nivel, clave, titulo, cuantos, donde, permiso, detalle=None):
@@ -57,8 +63,10 @@ def _equipos_mudos(lecturas, equipos):
     return mudos
 
 
-def correr(conn, lecturas, equipos, plan=None, respaldo=None) -> list:
-    """Arma la lista de hallazgos. No escribe nada en ningún equipo."""
+def correr(conn, lecturas, equipos, plan=None, respaldo=None, auto=None) -> list:
+    """Arma la lista de hallazgos. No escribe nada en ningún equipo.
+
+    `auto`: lo que hizo el cierre automático de bajas esa misma corrida."""
     from sync.bajas import resumen as resumen_bajas
     from sync.huellas import resumen as resumen_huellas
 
@@ -87,12 +95,17 @@ def correr(conn, lecturas, equipos, plan=None, respaldo=None) -> list:
             len(con_repetidos), "Configuracion > Dispositivos", "accesos:ver",
             "; ".join(con_repetidos)))
 
+    # Las que se van a cerrar solas no son trabajo de nadie: no cuentan en rojo.
     bajas = resumen_bajas(conn)
-    if bajas["pendientes"]:
+    en_espera = (auto or {}).get("en_espera") or []
+    sin_cerrar = bajas["pendientes"] - len(en_espera)
+    if sin_cerrar > 0:
         hallazgos.append(_hallazgo(
-            ROJO, "bajas_sin_cerrar", "baja(s) sin cerrar", bajas["pendientes"],
+            ROJO, "bajas_sin_cerrar", "baja(s) sin cerrar", sin_cerrar,
             "Configuracion > Dispositivos > Bajas pendientes", "accesos:ver",
-            "Siguen con el número tomado o con huellas guardadas"))
+            "Siguen cargadas en algún equipo o fichando después del egreso"
+            if not (auto or {}).get("suspendido") else
+            "Con " + auto["suspendido"] + " sin leer no se puede cerrar ninguna"))
 
     # Fichadas de gente dada de baja. Se registran desde siempre y hasta hoy no
     # las miraba nadie: hay endpoint y no hay pantalla.
@@ -155,6 +168,20 @@ def correr(conn, lecturas, equipos, plan=None, respaldo=None) -> list:
             "Configuracion > Dispositivos > Huellas", "accesos:ver",
             respaldo["error"]))
 
+    if en_espera:
+        hallazgos.append(_hallazgo(
+            AMBAR, "bajas_en_espera", "baja(s) que se cierran solas en 1 o 2 días",
+            len(en_espera), "Configuracion > Dispositivos > Bajas pendientes", "accesos:ver",
+            "Si alguna fue un error, reactivala antes: "
+            + "; ".join(f"{b['empleado']} (desde {b['desde'][8:10]}/{b['desde'][5:7]})"
+                        for b in en_espera)))
+
+    if (auto or {}).get("cerradas"):
+        hallazgos.append(_hallazgo(
+            INFO, "bajas_cerradas_solas", "baja(s) cerradas solas", len(auto["cerradas"]),
+            "Configuracion > Dispositivos > Bajas pendientes", "accesos:ver",
+            "Huellas olvidadas y número liberado: " + "; ".join(auto["cerradas"])))
+
     huellas = resumen_huellas(conn)
     if huellas.get("sin_respaldo"):
         hallazgos.append(_hallazgo(
@@ -163,7 +190,7 @@ def correr(conn, lecturas, equipos, plan=None, respaldo=None) -> list:
             "accesos:ver",
             "Si el equipo de fichaje se pierde, vuelven a enrolar el dedo"))
 
-    orden = {ROJO: 0, AMBAR: 1}
+    orden = {ROJO: 0, AMBAR: 1, INFO: 2}
     hallazgos.sort(key=lambda h: (orden[h["nivel"]], -h["cuantos"]))
     return hallazgos
 
@@ -258,10 +285,17 @@ def corrida_completa() -> dict:
                 respaldo = respaldar_desde(conn, maestros[0])
             logger.info("Respaldo de huellas: %s", respaldo)
 
+        # El cierre automático va antes del plan y del informe, por lo mismo que
+        # el respaldo: que lo que se cuente sea lo que quedó.
+        from sync.cierre_baja import cierre_automatico
+        with db_session() as conn:
+            auto = cierre_automatico(conn, lecturas, equipos)
+        logger.info("Cierre automatico de bajas: %s", auto)
+
         with db_session() as conn:
             plan = armar_plan(conn, puertas, lecturas,
                               lecturas.get(maestros[0]["id"]) if maestros else None)
-            hallazgos = correr(conn, lecturas, equipos, plan, respaldo)
+            hallazgos = correr(conn, lecturas, equipos, plan, respaldo, auto)
             guardar(conn, hallazgos)
         logger.info("Revision: %s hallazgo(s)", len(hallazgos))
         return {"ok": True, "hallazgos": hallazgos, "error": None}

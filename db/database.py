@@ -821,6 +821,15 @@ def _migrate(conn):
         )
     """)
 
+    # Bajas que la revisión nocturna encontró en condiciones de cerrarse solas:
+    # desde cuándo. Se cierran 48 horas después (sync.cierre_baja.cierre_automatico).
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS bajas_auto_cierre (
+            empleado_id INTEGER PRIMARY KEY REFERENCES empleados(id),
+            vista_en    TEXT NOT NULL
+        )
+    """)
+
     # Meses reabiertos a mano. El cierre automático se pone al día solo si el
     # día del cierre la máquina estaba apagada; un mes que alguien reabrió a
     # propósito no lo vuelve a cerrar: lo cierra quien lo reabrió al terminar.

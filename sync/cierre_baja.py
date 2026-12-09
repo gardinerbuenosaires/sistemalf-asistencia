@@ -443,3 +443,97 @@ def cerrar_afuera(conn, lecturas, equipos) -> dict:
     return {"ok": True, "cerradas": cerradas, "siguen": siguen,
             "fichando": fichando, "detalle": detalle,
             "equipos_con_problema": [], "error": None}
+
+
+# ── Cierre automático ─────────────────────────────────────────────────────────
+
+ESPERA_AUTO_HORAS = 46   # «48 horas»: dos noches de revisión, con margen porque
+                         # la corrida no sale siempre al mismo minuto
+
+
+def cierre_automatico(conn, lecturas, equipos, ahora=None) -> dict:
+    """Cierra solas las bajas que ya están afuera de todo, con 48 horas de espera.
+
+    Lo corre la revisión de la madrugada, que ya leyó todos los equipos. Hace lo
+    mismo que «Cerrar las que ya están afuera» —olvidar huellas y soltar el
+    número, sin escribirle nada a ningún lector— pero sin que nadie tenga que
+    acordarse: a mano, las bajas se juntaban de a decenas.
+
+    **Por qué espera.** Las dos cosas que hace no tienen vuelta atrás: la huella
+    se borra y el número lo toma el próximo que se enrole. La espera es el
+    margen para corregir una baja cargada por error: si la reactivan antes, no
+    se perdió nada. Se cuenta desde la primera noche que la encontró en
+    condiciones de cerrarse (`bajas_auto_cierre`), no desde el egreso: muchas
+    bajas se cargan días después, y contando desde el egreso se cerrarían la
+    misma noche.
+
+    **Las mismas protecciones que el cierre a mano:** con un equipo sin leer
+    entero no cierra a nadie (y no empieza a contar a nadie nuevo); al que fichó
+    después del egreso o sigue cargado en algún equipo no lo toca, y si estaba
+    contando, vuelve a empezar.
+
+    Devuelve {cerradas, en_espera, suspendido}: nombres para el informe.
+    """
+    from datetime import datetime, timedelta
+    from sync.bajas import pendientes as _pendientes
+    from sync.huellas import olvidar
+
+    ahora = ahora or datetime.now()
+    marca_ahora = ahora.strftime("%Y-%m-%d %H:%M:%S")
+    limite = (ahora - timedelta(hours=ESPERA_AUTO_HORAS)).strftime("%Y-%m-%d %H:%M:%S")
+
+    pend = list(_pendientes(conn))
+    ids = {p["id"] for p in pend}
+    # El que ya no está pendiente (lo reactivaron o lo cerraron a mano) deja de contar.
+    for (eid,) in conn.execute("SELECT empleado_id FROM bajas_auto_cierre").fetchall():
+        if eid not in ids:
+            conn.execute("DELETE FROM bajas_auto_cierre WHERE empleado_id=?", (eid,))
+
+    problemas = _lecturas_confiables(lecturas, equipos)
+    vistas = {r[0]: r[1] for r in conn.execute(
+        "SELECT empleado_id, vista_en FROM bajas_auto_cierre")}
+
+    if problemas:
+        en_espera = [{"empleado": f"{p['apellido']}, {p['nombre']}".strip(", "),
+                      "desde": vistas[p["id"]]} for p in pend if p["id"] in vistas]
+        return {"cerradas": [], "en_espera": en_espera,
+                "suspendido": ", ".join(n for n, _ in problemas)}
+
+    cerradas, en_espera = [], []
+    for p in pend:
+        quien = f"{p['apellido']}, {p['nombre']}".strip(", ")
+        numero = (p["user_id"] or "").strip()
+        listo = (not ficho_despues_del_egreso(conn, p["id"])
+                 and not (_donde_esta(conn, p["id"], numero, lecturas, equipos) if numero else []))
+        if not listo:
+            conn.execute("DELETE FROM bajas_auto_cierre WHERE empleado_id=?", (p["id"],))
+            continue
+        vista = vistas.get(p["id"])
+        if not vista:
+            conn.execute("INSERT INTO bajas_auto_cierre (empleado_id, vista_en) VALUES (?, ?)",
+                         (p["id"], marca_ahora))
+            en_espera.append({"empleado": quien, "desde": marca_ahora})
+            continue
+        if vista > limite:
+            en_espera.append({"empleado": quien, "desde": vista})
+            continue
+
+        olvidadas = olvidar(conn, p["id"])
+        if numero:
+            conn.execute("""UPDATE empleados
+                               SET user_id_anterior = user_id,
+                                   user_id_liberado_en = datetime('now','localtime'),
+                                   user_id = NULL
+                             WHERE id = ?""", (p["id"],))
+        conn.execute("DELETE FROM bajas_auto_cierre WHERE empleado_id=?", (p["id"],))
+        conn.execute(
+            """INSERT INTO accesos_operaciones (user_id, empleado_id, accion, motivo, resultado, detalle)
+               VALUES (?, ?, 'cerrar baja', ?, 'cerrada', ?)""",
+            (numero or None, p["id"],
+             f"Automático: fuera de todos los equipos desde {vista[:16]}"
+             + (f", número {numero} liberado" if numero else ""),
+             f"{olvidadas} huella(s) olvidadas — revisión nocturna"))
+        cerradas.append(quien)
+        logger.info("Baja cerrada sola: empleado %s, número %s, %s huella(s)", p["id"], numero, olvidadas)
+
+    return {"cerradas": cerradas, "en_espera": en_espera, "suspendido": None}

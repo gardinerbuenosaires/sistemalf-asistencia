@@ -450,9 +450,13 @@ async function loadRevision(opts) {
       <span>${_revEsc(d.error)}</span></div>`;
     return;
   }
-  if (!d.hallazgos.length) {
-    caja.innerHTML = `<div class="revision ok">Revisión de
-      ${_revEsc(d.corrida_en || '')} — todo en orden.</div>`;
+  if (!d.rojos && !d.ambares) {
+    // Lo único puede ser informativo (bajas que se cerraron solas): todo en
+    // orden, pero que se pueda abrir para ver qué se hizo.
+    const cerradas = d.hallazgos.find(h => h.clave === 'bajas_cerradas_solas');
+    caja.innerHTML = `<div class="revision ok"${cerradas ? ' onclick="verRevision()" style="cursor:pointer"' : ''}>
+      Revisión de ${_revEsc(d.corrida_en || '')} — todo en orden.${cerradas
+        ? ` ${cerradas.cuantos} baja(s) cerradas solas. <span class="ver">Ver el informe</span>` : ''}</div>`;
     return;
   }
 
@@ -475,12 +479,13 @@ function verRevision() {
     <div style="background:white;border-radius:10px;padding:24px;width:640px;max-width:96vw;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,.25)">
       <div style="font-weight:bold;font-size:1rem">Revisión del ${_revEsc(d.corrida_en || '')}</div>
       <div style="font-size:.8rem;color:#888;margin-top:4px">
-        Corre todos los días a las 3 y sólo mira: no cambia nada en ningún equipo.
-        Cada línea dice dónde se arregla.</div>
+        Corre todos los días a las 3 y no cambia nada en ningún equipo. Lo único
+        que hace solo es cerrar las bajas que ya no están en ningún equipo, 48 horas
+        después de encontrarlas. Cada línea dice dónde se arregla.</div>
       <div style="margin-top:12px;flex:1 1 auto;min-height:0;overflow-y:auto">
         ${d.hallazgos.map(h => `
           <div class="revision-item">
-            <div><span style="color:${h.nivel === 'rojo' ? '#b3261e' : '#8a5d06'};font-weight:700">
+            <div><span style="color:${h.nivel === 'rojo' ? '#b3261e' : h.nivel === 'ambar' ? '#8a5d06' : '#2e7d32'};font-weight:700">
               ${h.cuantos}</span> ${_revEsc(h.titulo)}</div>
             ${h.detalle ? `<div style="color:#666;font-size:.82rem">${_revEsc(h.detalle)}</div>` : ''}
             <div class="donde">${_revEsc(h.donde)}</div>
@@ -509,7 +514,8 @@ function verRevision() {
 async function correrRevision(boton) {
   if (!confirm('Va a leer todos los lectores ahora. Tarda unos segundos y, en ' +
                'hora de servicio, le pelea el lector a la gente que ficha.\n\n' +
-               'No cambia nada en ningun equipo.')) return;
+               'No cambia nada en ningun equipo. Si hay bajas que ya cumplieron ' +
+               'las 48 horas fuera de todos los equipos, las cierra.')) return;
   const antes = boton.textContent;
   boton.disabled = true; boton.textContent = 'Leyendo los equipos...';
   try {

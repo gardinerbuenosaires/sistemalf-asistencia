@@ -719,10 +719,15 @@ table.parking-grid td.col-hoy { background: #fffde7 !important; }
     <div id="mpanel-bloqueado-vac" style="display:none;margin-top:10px;font-size:.82rem;color:#555">
       Excepción: este bloque tiene fichaje pero se lo toma como vacaciones.
     </div>
+    <div id="mpanel-bloqueado-susp" style="display:none;margin-top:10px;font-size:.82rem;color:#555">
+      Excepción: este bloque tiene fichaje pero el empleado fue suspendido.
+    </div>
     <div class="modal-actions">
-      <button id="btn-bloqueado-franco"   style="display:none" class="btn-guardar" onclick="abrirPanelFranco()">Asignar franco al bloque</button>
-      <button id="btn-bloqueado-aliviada" style="display:none;background:#e67e22" class="btn-guardar" onclick="abrirPanelAliviada()">Aplicar aliviada</button>
-      <button id="btn-bloqueado-vac"      style="display:none;background:#2980b9" class="btn-guardar" onclick="abrirPanelVacExcepcion()">Asignar vacaciones al bloque</button>
+      <!-- Cada excepción con el color de su novedad en la planilla (paleta C) -->
+      <button id="btn-bloqueado-franco"   style="display:none;background:#27ae60;color:#fff" class="btn-guardar" onclick="abrirPanelFranco()">Franco</button>
+      <button id="btn-bloqueado-aliviada" style="display:none;background:#FFC7CE;color:#000" class="btn-guardar" onclick="abrirPanelAliviada()">Aliviada</button>
+      <button id="btn-bloqueado-vac"      style="display:none;background:#95B3D7;color:#000" class="btn-guardar" onclick="abrirPanelVacExcepcion()">Vacaciones</button>
+      <button id="btn-bloqueado-susp"     style="display:none;background:#DA9694;color:#000" class="btn-guardar" onclick="abrirPanelSuspExcepcion()">Suspensión</button>
       <button class="btn-cancelar" onclick="cerrarModal()">Cerrar</button>
     </div>
   </div>
@@ -749,6 +754,19 @@ table.parking-grid td.col-hoy { background: #fffde7 !important; }
     </div>
     <div class="modal-actions">
       <button class="btn-guardar" onclick="confirmarVacExcepcion()">Confirmar vacaciones</button>
+      <button class="btn-cancelar" onclick="modalTabPlani('bloqueado')">Cancelar</button>
+    </div>
+  </div>
+
+  <!-- Panel confirmación suspensión con fichaje -->
+  <div id="mpanel-susp-excepcion" style="display:none">
+    <div style="background:#fff3cd;border:1px solid #ffc107;border-radius:6px;padding:12px;font-size:.85rem;color:#7d5a00;margin-bottom:14px">
+      ⚠ Este bloque ya tiene fichaje registrado.<br>
+      Aplicar la suspensión va a sobreescribir la presencia.<br>
+      El fichaje no se elimina — quedará registrado pero no afectará el resultado.
+    </div>
+    <div class="modal-actions">
+      <button class="btn-guardar" onclick="confirmarSuspExcepcion()">Confirmar suspensión</button>
       <button class="btn-cancelar" onclick="modalTabPlani('bloqueado')">Cancelar</button>
     </div>
   </div>
@@ -2014,6 +2032,7 @@ function modalTabPlani(tab) {
   document.getElementById('mpanel-bloqueado').style.display  = tab === 'bloqueado'  ? 'block' : 'none';
   document.getElementById('mpanel-aliviada').style.display   = tab === 'aliviada'   ? 'block' : 'none';
   document.getElementById('mpanel-vac-excepcion').style.display = tab === 'vac-excepcion' ? 'block' : 'none';
+  document.getElementById('mpanel-susp-excepcion').style.display = tab === 'susp-excepcion' ? 'block' : 'none';
   document.getElementById('mpanel-ausente-sc').style.display = tab === 'ausente-sc' ? 'block' : 'none';
   document.getElementById('mpanel-quitar-franco').style.display = tab === 'quitar-franco' ? 'block' : 'none';
   document.getElementById('mpanel-dejar-franco').style.display  = tab === 'dejar-franco'  ? 'block' : 'none';
@@ -2118,6 +2137,10 @@ function abrirModal(eid, fecha, bloqueInicial, esCortado) {
       && canDo('vacaciones','asignar') && !sinCorrPropia && letraActual === 'I';
     document.getElementById('mpanel-bloqueado-vac').style.display = puedeExcepcionVac ? '' : 'none';
     document.getElementById('btn-bloqueado-vac').style.display    = puedeExcepcionVac ? '' : 'none';
+    // Cortado + bloque específico: suspendido después de fichar (lo mandaron a la casa)
+    const puedeExcepcionSusp = puedeExcepcionAliviada;
+    document.getElementById('mpanel-bloqueado-susp').style.display = puedeExcepcionSusp ? '' : 'none';
+    document.getElementById('btn-bloqueado-susp').style.display    = puedeExcepcionSusp ? '' : 'none';
   } else if (letraActual === 'A!!!' && !sinCorrPropia) {
     document.getElementById('asc-comentario').value = '';
     document.getElementById('asc-aviso-turno').style.display = fecha === _localDateStr() ? 'block' : 'none';
@@ -2713,6 +2736,29 @@ async function confirmarVacExcepcion() {
   }
   await fetch(`/api/resultados/procesar?fecha=${fecha}&empleado_id=${eid}`, {method:'POST'}).catch(()=>{});
   toast('Vacaciones asignadas');
+  cerrarModal();
+  cargar();
+}
+
+// ── Suspensión sobre bloque con presencia ────────────────────────────────────
+function abrirPanelSuspExcepcion() {
+  modalTabPlani('susp-excepcion');
+}
+
+async function confirmarSuspExcepcion() {
+  const { eid, fecha, bloqueActivo } = modalCtx;
+  const res = await fetch('/api/asistencia/novedades', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({empleado_id: eid, fecha, bloque: bloqueActivo, tipo: 'S'}),
+  });
+  if (!res.ok) {
+    const e = await res.json().catch(()=>({}));
+    toast('Error: ' + (e.detail || res.status));
+    return;
+  }
+  await fetch(`/api/resultados/procesar?fecha=${fecha}&empleado_id=${eid}`, {method:'POST'}).catch(()=>{});
+  toast('Suspensión aplicada');
   cerrarModal();
   cargar();
 }

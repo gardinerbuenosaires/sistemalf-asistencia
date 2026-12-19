@@ -788,7 +788,7 @@ table.parking-grid td.col-hoy { background: #fffde7 !important; }
   <!-- Panel confirmación ausente con fichaje (turno mañana / noche) -->
   <div id="mpanel-ausente-excepcion" style="display:none">
     <div style="background:#fff3cd;border:1px solid #ffc107;border-radius:6px;padding:12px;font-size:.85rem;color:#7d5a00;margin-bottom:14px">
-      ⚠ Este día ya tiene fichaje registrado.<br>
+      ⚠ Este <span id="aus-exc-unidad">día</span> ya tiene fichaje registrado.<br>
       Marcar ausente va a sobreescribir la presencia.<br>
       El fichaje no se elimina — quedará registrado pero no afectará el resultado.
     </div>
@@ -2153,6 +2153,7 @@ function abrirModal(eid, fecha, bloqueInicial, esCortado) {
   const canAusentePorTarde = !esCortado && !bloqueado && celda?.letra === 'T' && celda?.tipo === 'normal'
     && (!periodoCerrado || corrigeCerrado()) && canDo('asistencia','corregir') && !sinCorrPropia;
   modalCtx.ausenteDesdeTarde = canAusentePorTarde;
+  document.getElementById('aus-exc-unidad').textContent = esCortado ? 'bloque' : 'día';
   document.getElementById('mtab-ausente').style.display = canAusentePorTarde ? 'inline-block' : 'none';
 
   if (bloqueado) {
@@ -2178,9 +2179,13 @@ function abrirModal(eid, fecha, bloqueInicial, esCortado) {
     const puedeExcepcionSusp = puedeExcepcionAliviada;
     document.getElementById('mpanel-bloqueado-susp').style.display = puedeExcepcionSusp ? '' : 'none';
     document.getElementById('btn-bloqueado-susp').style.display    = puedeExcepcionSusp ? '' : 'none';
-    // Turno mañana / noche: fichó pero se fue → ausente (novedad A del día)
-    const puedeExcepcionAusente = !esCortado && (!periodoCerrado || corrigeCerrado())
+    // Ausente sobre un fichaje: mañana/noche → novedad del día; cortado → del bloque
+    const puedeExcepcionAusente = (!esCortado || bloqueInicial > 0) && (!periodoCerrado || corrigeCerrado())
       && canDo('asistencia','corregir') && !sinCorrPropia && letraActual === 'I';
+    const unidadAus = esCortado ? 'bloque' : 'día';
+    document.getElementById('mpanel-bloqueado-ausente').textContent =
+      `Excepción: este ${unidadAus} tiene fichaje pero corresponde ausente.`;
+    document.getElementById('aus-exc-unidad').textContent = unidadAus;
     document.getElementById('mpanel-bloqueado-ausente').style.display = puedeExcepcionAusente ? '' : 'none';
     document.getElementById('btn-bloqueado-ausente').style.display    = puedeExcepcionAusente ? '' : 'none';
   } else if (letraActual === 'A!!!' && !sinCorrPropia) {
@@ -2812,12 +2817,12 @@ function abrirPanelAusenteExcepcion() {
 }
 
 async function confirmarAusenteExcepcion() {
-  const { eid, fecha } = modalCtx;
+  const { eid, fecha, esCortado, bloqueActivo } = modalCtx;
   const descripcion = document.getElementById('aus-exc-comentario').value.trim() || null;
   const res = await fetch('/api/asistencia/novedades', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({empleado_id: eid, fecha, bloque: 0, tipo: 'A', descripcion}),
+    body: JSON.stringify({empleado_id: eid, fecha, bloque: esCortado ? bloqueActivo : 0, tipo: 'A', descripcion}),
   });
   if (!res.ok) {
     const e = await res.json().catch(()=>({}));

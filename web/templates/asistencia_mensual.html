@@ -312,6 +312,15 @@ tr[draggable="true"]:active { cursor: grabbing; }
 }
 .modal-tab-btn:hover:not(.activo) { color: #555; background: #f5f7f9; }
 .modal-tab-btn.activo { border-bottom-color: #2c3e50; color: #2c3e50; font-weight: 600; }
+/* Ausente (rojo) y Franco (verde): con el color de su novedad, letra blanca.
+   Por id porque modalTabPlani reasigna className de las solapas. */
+#mtab-ausente, #mtab-franco { color: #fff; border-radius: 4px 4px 0 0; margin-right: 2px; }
+#mtab-ausente { background: #e74c3c; }
+#mtab-franco  { background: #27ae60; }
+#mtab-ausente:hover:not(.activo) { background: #cf3f2f; color: #fff; }
+#mtab-franco:hover:not(.activo)  { background: #1f9d55; color: #fff; }
+#mtab-ausente.activo { background: #c0392b; color: #fff; border-bottom-color: #7b241c; }
+#mtab-franco.activo  { background: #1e8449; color: #fff; border-bottom-color: #145a32; }
 .fm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
 .fm-grid label { font-size: .72rem; color: #666; font-weight: bold; display: block; margin-bottom: 3px; }
 .fm-grid input { width: 100%; padding: 6px 8px; border: 1px solid #ced4da; border-radius: 4px; font-size: .85rem; }
@@ -648,10 +657,11 @@ table.parking-grid td.col-hoy { background: #fffde7 !important; }
     <button class="modal-tab-btn activo" id="mtab-nov"    onclick="modalTabPlani('nov')">Novedad</button>
     <button class="modal-tab-btn"        id="mtab-dejar-franco" onclick="modalTabPlani('dejar-franco')" style="display:none">Dejar franco</button>
     <button class="modal-tab-btn"        id="mtab-quitar-franco" onclick="modalTabPlani('quitar-franco')" style="display:none">Quitar franco</button>
+    <button class="modal-tab-btn"        id="mtab-ausente" onclick="abrirPanelAusenteExcepcion()" style="display:none">Ausente</button>
     <button class="modal-tab-btn"        id="mtab-fm"     data-perm="asistencia:fichaje_manual" onclick="modalTabPlani('fm')">Fichaje manual</button>
-    <button class="modal-tab-btn"        id="mtab-co"     onclick="modalTabPlani('co')">Observación</button>
     <button class="modal-tab-btn"        id="mtab-ft"     onclick="_poblarHorariosFT();modalTabPlani('ft')" style="display:none">Asignar horario</button>
     <button class="modal-tab-btn"        id="mtab-franco" onclick="abrirPanelFranco()" style="display:none">Franco</button>
+    <button class="modal-tab-btn"        id="mtab-co"     onclick="modalTabPlani('co')">Observación</button>
   </div>
 
   <!-- Panel novedad -->
@@ -722,12 +732,16 @@ table.parking-grid td.col-hoy { background: #fffde7 !important; }
     <div id="mpanel-bloqueado-susp" style="display:none;margin-top:10px;font-size:.82rem;color:#555">
       Excepción: este bloque tiene fichaje pero el empleado fue suspendido.
     </div>
+    <div id="mpanel-bloqueado-ausente" style="display:none;margin-top:10px;font-size:.82rem;color:#555">
+      Excepción: este día tiene fichaje pero corresponde ausente.
+    </div>
     <div class="modal-actions">
       <!-- Cada excepción con el color de su novedad en la planilla (paleta C) -->
       <button id="btn-bloqueado-franco"   style="display:none;background:#27ae60;color:#fff" class="btn-guardar" onclick="abrirPanelFranco()">Franco</button>
       <button id="btn-bloqueado-aliviada" style="display:none;background:#FFC7CE;color:#000" class="btn-guardar" onclick="abrirPanelAliviada()">Aliviada</button>
       <button id="btn-bloqueado-vac"      style="display:none;background:#95B3D7;color:#000" class="btn-guardar" onclick="abrirPanelVacExcepcion()">Vacaciones</button>
       <button id="btn-bloqueado-susp"     style="display:none;background:#DA9694;color:#000" class="btn-guardar" onclick="abrirPanelSuspExcepcion()">Suspensión</button>
+      <button id="btn-bloqueado-ausente"  style="display:none;background:#E74C3C;color:#fff" class="btn-guardar" onclick="abrirPanelAusenteExcepcion()">Ausente</button>
       <button class="btn-cancelar" onclick="cerrarModal()">Cerrar</button>
     </div>
   </div>
@@ -768,6 +782,21 @@ table.parking-grid td.col-hoy { background: #fffde7 !important; }
     <div class="modal-actions">
       <button class="btn-guardar" onclick="confirmarSuspExcepcion()">Confirmar suspensión</button>
       <button class="btn-cancelar" onclick="modalTabPlani('bloqueado')">Cancelar</button>
+    </div>
+  </div>
+
+  <!-- Panel confirmación ausente con fichaje (turno mañana / noche) -->
+  <div id="mpanel-ausente-excepcion" style="display:none">
+    <div style="background:#fff3cd;border:1px solid #ffc107;border-radius:6px;padding:12px;font-size:.85rem;color:#7d5a00;margin-bottom:14px">
+      ⚠ Este día ya tiene fichaje registrado.<br>
+      Marcar ausente va a sobreescribir la presencia.<br>
+      El fichaje no se elimina — quedará registrado pero no afectará el resultado.
+    </div>
+    <textarea id="aus-exc-comentario" placeholder="Comentario (opcional)" rows="2"
+      style="width:100%;box-sizing:border-box;border:1px solid #ced4da;border-radius:6px;padding:6px 8px;font-size:.83rem;resize:vertical"></textarea>
+    <div class="modal-actions" style="margin-top:8px">
+      <button class="btn-guardar" onclick="confirmarAusenteExcepcion()">Confirmar ausente</button>
+      <button class="btn-cancelar" onclick="modalTabPlani(modalCtx.ausenteDesdeTarde ? 'nov' : 'bloqueado')">Cancelar</button>
     </div>
   </div>
 
@@ -2034,6 +2063,7 @@ function modalTabPlani(tab) {
   document.getElementById('mpanel-vac-excepcion').style.display = tab === 'vac-excepcion' ? 'block' : 'none';
   document.getElementById('mpanel-susp-excepcion').style.display = tab === 'susp-excepcion' ? 'block' : 'none';
   document.getElementById('mpanel-ausente-sc').style.display = tab === 'ausente-sc' ? 'block' : 'none';
+  document.getElementById('mpanel-ausente-excepcion').style.display = tab === 'ausente-excepcion' ? 'block' : 'none';
   document.getElementById('mpanel-quitar-franco').style.display = tab === 'quitar-franco' ? 'block' : 'none';
   document.getElementById('mpanel-dejar-franco').style.display  = tab === 'dejar-franco'  ? 'block' : 'none';
   document.getElementById('mtab-nov').className    = 'modal-tab-btn' + (tab === 'nov'    ? ' activo' : '');
@@ -2043,6 +2073,7 @@ function modalTabPlani(tab) {
   document.getElementById('mtab-franco').className = 'modal-tab-btn' + (tab === 'franco' ? ' activo' : '');
   document.getElementById('mtab-quitar-franco').className = 'modal-tab-btn' + (tab === 'quitar-franco' ? ' activo' : '');
   document.getElementById('mtab-dejar-franco').className  = 'modal-tab-btn' + (tab === 'dejar-franco'  ? ' activo' : '');
+  document.getElementById('mtab-ausente').className = 'modal-tab-btn' + (tab === 'ausente-excepcion' ? ' activo' : '');
 }
 
 function _esBloqueado(celda, esCortado, bloque) {
@@ -2117,6 +2148,12 @@ function abrirModal(eid, fecha, bloqueInicial, esCortado) {
     && letraActual === 'FT' && (!esCortado || bloqueInicial > 0);
   document.getElementById('mtab-dejar-franco').style.display = canDejarFranco ? 'inline-block' : 'none';
   document.getElementById('dejar-franco-unidad').textContent = esCortado ? `el bloque ${bloqueInicial}` : 'el día';
+  // Turno mañana / noche que fichó tarde (T): también puede corresponder ausente.
+  // Se ofrece aparte de las novedades, con confirmación, como la excepción sobre una I.
+  const canAusentePorTarde = !esCortado && !bloqueado && celda?.letra === 'T' && celda?.tipo === 'normal'
+    && (!periodoCerrado || corrigeCerrado()) && canDo('asistencia','corregir') && !sinCorrPropia;
+  modalCtx.ausenteDesdeTarde = canAusentePorTarde;
+  document.getElementById('mtab-ausente').style.display = canAusentePorTarde ? 'inline-block' : 'none';
 
   if (bloqueado) {
     modalTabPlani('bloqueado');
@@ -2141,6 +2178,11 @@ function abrirModal(eid, fecha, bloqueInicial, esCortado) {
     const puedeExcepcionSusp = puedeExcepcionAliviada;
     document.getElementById('mpanel-bloqueado-susp').style.display = puedeExcepcionSusp ? '' : 'none';
     document.getElementById('btn-bloqueado-susp').style.display    = puedeExcepcionSusp ? '' : 'none';
+    // Turno mañana / noche: fichó pero se fue → ausente (novedad A del día)
+    const puedeExcepcionAusente = !esCortado && (!periodoCerrado || corrigeCerrado())
+      && canDo('asistencia','corregir') && !sinCorrPropia && letraActual === 'I';
+    document.getElementById('mpanel-bloqueado-ausente').style.display = puedeExcepcionAusente ? '' : 'none';
+    document.getElementById('btn-bloqueado-ausente').style.display    = puedeExcepcionAusente ? '' : 'none';
   } else if (letraActual === 'A!!!' && !sinCorrPropia) {
     document.getElementById('asc-comentario').value = '';
     document.getElementById('asc-aviso-turno').style.display = fecha === _localDateStr() ? 'block' : 'none';
@@ -2759,6 +2801,31 @@ async function confirmarSuspExcepcion() {
   }
   await fetch(`/api/resultados/procesar?fecha=${fecha}&empleado_id=${eid}`, {method:'POST'}).catch(()=>{});
   toast('Suspensión aplicada');
+  cerrarModal();
+  cargar();
+}
+
+// ── Ausente sobre un día con fichaje (turno mañana / noche) ──────────────────
+function abrirPanelAusenteExcepcion() {
+  document.getElementById('aus-exc-comentario').value = '';
+  modalTabPlani('ausente-excepcion');
+}
+
+async function confirmarAusenteExcepcion() {
+  const { eid, fecha } = modalCtx;
+  const descripcion = document.getElementById('aus-exc-comentario').value.trim() || null;
+  const res = await fetch('/api/asistencia/novedades', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({empleado_id: eid, fecha, bloque: 0, tipo: 'A', descripcion}),
+  });
+  if (!res.ok) {
+    const e = await res.json().catch(()=>({}));
+    toast('Error: ' + (e.detail || res.status));
+    return;
+  }
+  await fetch(`/api/resultados/procesar?fecha=${fecha}&empleado_id=${eid}`, {method:'POST'}).catch(()=>{});
+  toast('Ausente aplicado');
   cerrarModal();
   cargar();
 }
